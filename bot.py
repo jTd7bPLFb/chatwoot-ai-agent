@@ -415,7 +415,18 @@ async def _llm(client: httpx.AsyncClient, history: list[dict[str, str]]) -> str:
                           headers={"Authorization": f"Bearer {LLM_API_KEY}"},
                           timeout=60)
     r.raise_for_status()
-    return (r.json()["choices"][0]["message"]["content"] or "").strip()
+    data = r.json()
+    u = data.get("usage") or {}
+    # prompt cache accounting (DeepSeek returns these two extra fields)
+    hit = u.get("prompt_cache_hit_tokens")
+    miss = u.get("prompt_cache_miss_tokens")
+    if hit is not None or miss is not None:
+        log.info("llm usage: prompt=%s completion=%s cache_hit=%s cache_miss=%s",
+                 u.get("prompt_tokens"), u.get("completion_tokens"), hit, miss)
+    else:
+        log.info("llm usage: prompt=%s completion=%s",
+                 u.get("prompt_tokens"), u.get("completion_tokens"))
+    return (data["choices"][0]["message"]["content"] or "").strip()
 
 
 async def _post_reply(client: httpx.AsyncClient, conversation_id: int, text: str,

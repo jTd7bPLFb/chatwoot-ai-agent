@@ -62,7 +62,10 @@ class Recorder:
             if self.llm_fails:
                 return httpx.Response(500, json={"error": "boom"})
             return httpx.Response(200, json={"choices": [{"message": {
-                "content": "Open example.com and click Sign up."}}]})
+                "content": "Open example.com and click Sign up."}}],
+                "usage": {"prompt_tokens": 1800, "completion_tokens": 42,
+                          "prompt_cache_hit_tokens": 1500,
+                          "prompt_cache_miss_tokens": 300}})
         raise AssertionError(f"unexpected {request.method} {url}")
 
 

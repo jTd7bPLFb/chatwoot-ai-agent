@@ -451,6 +451,11 @@ before you debug:
     reachable: `SsrfFilter` blocks 127.x / 10.x / 192.168.x unless
     `SAFE_FETCH_ALLOW_PRIVATE_NETWORK=true`. Public hostnames for both sides is the
     reliable setup.
+13. **Token usage is logged per reply.** `_llm` reads the `usage` block of the
+    response and logs `llm usage: prompt=… completion=… cache_hit=… cache_miss=…`
+    (DeepSeek also returns the two cache counters). Grep the journal to total
+    what the bot spent:
+    `journalctl -u chatwoot-bot | grep 'llm usage'`.
 
 ---
 
