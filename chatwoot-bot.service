@@ -5,14 +5,16 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# path where the bot lives on the target host
 WorkingDirectory=/opt/chatwoot-bot
-# env file: CHATWOOT_URL, PORTAL_SLUG, AGENT_BOT_TOKEN, LLM_API_KEY, ...
-EnvironmentFile=/opt/chatwoot-bot/.env
+# NOTE: no EnvironmentFile= here on purpose.
+# start.py loads /opt/chatwoot-bot/.env itself. systemd's EnvironmentFile parser
+# keeps inline comments and whitespace verbatim, while the bot's loader strips
+# them - a line like  WEBHOOK_SECRET=abc123   # note  would then give the
+# service a secret with the comment attached and every webhook signature check
+# would fail ("signature verification failed"). One loader, one meaning.
 ExecStart=/opt/chatwoot-bot/.venv/bin/python /opt/chatwoot-bot/start.py
 Restart=always
 RestartSec=5
-# the bot only needs to write its own cache/logs; nothing else
 NoNewPrivileges=true
 ProtectSystem=full
 ProtectHome=read-only

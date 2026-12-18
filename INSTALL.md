@@ -119,7 +119,21 @@ sudo systemctl enable --now chatwoot-bot
 journalctl -u chatwoot-bot -f
 ```
 
-The unit reads `/opt/chatwoot-bot/.env` as `EnvironmentFile`.
+`start.py` loads `/opt/chatwoot-bot/.env` itself — the unit deliberately has **no
+`EnvironmentFile=`**. Do not add one: systemd's `EnvironmentFile` parser keeps
+inline comments and trailing whitespace verbatim, while `start.py`'s loader
+strips them. A line such as
+
+```
+WEBHOOK_SECRET=abc123      # from the bot page
+```
+
+gives the service the secret `abc123      # from the bot page` — every webhook
+would then fail with `signature verification failed` while the same file works
+when you run the bot from a terminal. One loader, one meaning.
+
+If you do keep `EnvironmentFile=` for some reason: never put a comment or
+trailing space on a `KEY=value` line.
 
 ### 2.6 Expose `/webhook`
 
@@ -354,7 +368,10 @@ before you debug:
 8. **`.env` whitespace:** `KEY= ` (space) is a non-empty string. It silently
    breaks `A or B` fallbacks — `.strip()` all values.
 9. **`start.py` is what loads `.env`.** Running `bot.py` directly without it
-   leaves every variable empty.
+   leaves every variable empty. Do **not** also use systemd's `EnvironmentFile=`:
+   it parses differently (keeps inline comments) and a `WEBHOOK_SECRET` line with
+   a trailing `# comment` makes the service fail every signature check while the
+   terminal run works.
 10. **Cache:** article edits are visible after `PORTAL_CACHE_TTL` (default 5 min)
     or immediately with `0` / restart.
 11. **`3000/tcp` in `docker compose ps` is not a published port.** It means
