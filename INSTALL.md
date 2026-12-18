@@ -1,0 +1,319 @@
+# chatwoot-ai-agent
+
+A small customer-facing AI agent for **Chatwoot Community Edition**. It attaches
+to Chatwoot as an *Agent Bot*, answers incoming customer messages using your
+**Help Center articles** as the only knowledge source, and hands the conversation
+over to a human when it cannot answer.
+
+- ~600 lines of Python (FastAPI + httpx), no framework beyond that
+- Works with any OpenAI-compatible LLM (DeepSeek, OpenAI, …)
+- Knowledge lives in Chatwoot's own Help Center portal — editors never touch code
+- Everything else (no Docker required)
+
+```
+customer message → Chatwoot inbox → Agent Bot webhook → this service → LLM
+                                                        → POST reply as AgentBot
+                                                        → or toggle_status open (handoff)
+```
+
+---
+
+## 1. What it does, exactly
+
+For each incoming webhook the bot checks, in order:
+
+| Gate | Rule | Result if it fails |
+|---|---|---|
+| 1 | `event == "message_created"` | ignored |
+| 2 | sender is a **Contact** (not an agent / bot), `message_type == "incoming"`, not `private` | ignored |
+| 3 | conversation has an id | ignored |
+| 4 | conversation `status != "open"` (a human has not taken over) | ignored |
+| 5 | message has text | ignored |
+
+Then it takes the conversation history from the webhook payload, loads the
+knowledge (portal articles), calls the LLM, and posts the answer back with
+`sender_type: AgentBot`. If the model answers `HANDOFF`, the bot tells the
+customer (`HANDOFF_TEXT`) and sets the conversation to `open`.
+
+**After a handoff** the bot stays silent until someone sets the conversation back
+to `pending` — then it resumes. Setting it to `open` again silences it.
+
+---
+
+## 2. Install
+
+Target: a Debian 13 (Trixie) LXC or VM, Python 3.10+, systemd.
+
+### 2.1 Files
+
+Copy the repository to `/opt/chatwoot-bot` on the machine that will run the bot
+(can be the Chatwoot host or a separate one):
+
+```bash
+sudo mkdir -p /opt/chatwoot-bot
+sudo cp bot.py start.py requirements.txt env.example chatwoot-bot.service /opt/chatwoot-bot/
+cd /opt/chatwoot-bot
+```
+
+### 2.2 Virtualenv
+
+```bash
+apt-get install -y python3-venv
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+Do not `pip install` into the system Python — Debian blocks it (PEP 668).
+
+### 2.3 `.env`
+
+```bash
+cp env.example .env
+nano .env
+```
+
+Minimum:
+
+```
+CHATWOOT_URL=https://chatwoot.example.com
+AGENT_BOT_TOKEN=<bot access token>
+AGENT_BOT_ID=<bot id>
+PORTAL_SLUG=<your help-center portal slug>
+LLM_API_KEY=sk-...
+LLM_BASE_URL=https://api.deepseek.com
+LLM_MODEL=deepseek-flash
+```
+
+Leave `HOST=127.0.0.1`, `PORT=8099`.
+
+> **Tip about `.env`:** never write `KEY= ` (value with a trailing space) — it is
+> truthy in Python and breaks `…_URL` fallbacks. Use `KEY=` or `#KEY=`.
+
+### 2.4 Test in the foreground
+
+`start.py` reads `.env` itself, so nothing has to be sourced:
+
+```bash
+cd /opt/chatwoot-bot
+.venv/bin/python start.py
+```
+
+You should see:
+
+```
+chatwoot-bot: loaded N vars from /opt/chatwoot-bot/.env
+INFO cwbot config: chatwoot=https://chatwoot.example.com account=2 bot_id=1 portal=my-portal llm=https://api.deepseek.com
+INFO:     Uvicorn running on http://127.0.0.1:8099
+```
+
+If `AGENT_BOT_TOKEN is EMPTY` appears — .env is not being read or is incomplete.
+
+Health check: `curl -s http://127.0.0.1:8099/healthz` → `{"ok":true,...}`
+
+### 2.5 systemd
+
+```bash
+sudo cp chatwoot-bot.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now chatwoot-bot
+journalctl -u chatwoot-bot -f
+```
+
+The unit reads `/opt/chatwoot-bot/.env` as `EnvironmentFile`.
+
+### 2.6 Expose `/webhook`
+
+**If the bot and Chatwoot are on the same host** — no proxy needed.
+
+Put the bot on a resolvable path and expose it via the reverse proxy already
+serving Chatwoot (Caddy, nginx), e.g.:
+
+- Caddy:
+  ```
+  bot.example.com {
+      reverse_proxy 127.0.0.1:8099
+  }
+  ```
+  (there is a `Caddyfile.snippet` in the repo)
+- nginx:
+  ```
+  location /webhook {
+      proxy_pass http://127.0.0.1:8099;
+      proxy_set_header Host $host;
+  }
+  ```
+
+The webhook URL must be reachable from the **Chatwoot container/host**.
+
+> **Chatwoot side note:** Chatwoot's webhook delivery goes through `SsrfFilter`
+> and **blocks private-network targets** (127.x, 10.x, 192.168.x) unless the env
+> `SAFE_FETCH_ALLOW_PRIVATE_NETWORK=true` is set in Chatwoot. Use a public name
+> (e.g. a subdomain behind Cloudflare or Caddy) or set that flag.
+
+### 2.7 Register the bot in Chatwoot
+
+Dashboard → **Settings → Bots → Add Bot**:
+
+- Name: `Support AI`
+- **Webhook URL**: `https://bot.example.com/webhook`
+
+Save, then copy the bot's **access token** and **id** from the bot page into
+`.env` (`AGENT_BOT_TOKEN`, `AGENT_BOT_ID`) and `systemctl restart chatwoot-bot`.
+
+Then attach the bot to the inbox: **Settings → Inboxes → your inbox → Bot
+configuration → select the bot → Save**.
+
+New conversations in that inbox now start as `pending` and the bot answers.
+
+### 2.8 Verify
+
+Send a message in the widget / WhatsApp / etc. and watch the log:
+
+```
+INFO cwbot event=message_created
+INFO cwbot replied conversation=17 chars=84
+```
+
+If it prints `IGNORED status='open'` — a human owns that conversation; start a
+new one.
+
+---
+
+## 3. Knowledge: Chatwoot Help Center
+
+The bot reads the **published** articles of one portal:
+
+```
+GET {CHATWOOT_URL}/hc/{PORTAL_SLUG}/{PORTAL_LOCALE}/articles?per_page=100&page=N
+   -> {"payload":[{id, slug, title, content, …}], "meta": {"articles_count": N}}
+```
+
+- only *published* articles are returned — a draft never reaches the bot
+- content is HTML; tags are stripped, `<img alt="…">` becomes `[image: alt text]`
+- every article gets a `## Title` heading and a `URL:` line, which the model is
+  told to cite at the end of its reply
+- the result is cached in-process for `PORTAL_CACHE_TTL` seconds (default 300)
+  — an edit is visible after the TTL, or immediately with `0`, or on restart
+- if the fetch fails the last good knowledge is reused (or `faq.md`)
+
+**Who can edit:** Chatwoot's `ArticlePolicy` requires an *administrator* account
+user for creating/updating articles; agents can read only.
+
+**Faster updates:** set `PORTAL_CACHE_TTL=0` in `.env` (one extra HTTP call per
+message) or restart the bot after editing.
+
+---
+
+## 4. Multiple companies / portals
+
+The bot is tied to one portal by `PORTAL_SLUG` today. If you run several
+companies under one Chatwoot account (one portal each), the planned change is a
+per-inbox map:
+
+```
+INBOX_CONFIG={"1":{"portal":"company-a","company":"Company A"},
+              "5":{"portal":"company-b","company":"Company B"}}
+```
+
+keyed by the inbox id in the webhook payload (`event["inbox"]["id"]`). Five
+places need the portal threaded through (`_llm`, `_knowledge`,
+`_fetch_portal_text`, `_article_url`, `_ensure_link`) — this is **not implemented
+yet**.
+
+---
+
+## 5. Configuration reference
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CHATWOOT_URL` | `http://127.0.0.1:3000` | Chatwoot base URL |
+| `CHATWOOT_ACCOUNT_ID` | `1` | fallback only — the real id comes from the payload |
+| `AGENT_BOT_TOKEN` | — | the bot's access token (Bearer) |
+| `AGENT_BOT_ID` | `1` | bot id used as `sender_id` when posting |
+| `WEBHOOK_SECRET` | empty | HMAC secret for verifying webhook signatures; empty = accept anything |
+| `HANDOFF_LABEL` | empty | optional label added on handoff |
+| `HANDOFF_TEXT` | "I don't have an answer for that. Let me connect you…" | message sent before handoff |
+| `PORTAL_SLUG` | empty | portal slug; empty = use `FAQ_FILE` |
+| `PORTAL_LOCALE` | `en` | article locale |
+| `PORTAL_CACHE_TTL` | `300` | seconds; `0` = fetch per message |
+| `PORTAL_PER_PAGE` | `100` | max 100 (Chatwoot caps it) |
+| `PORTAL_BASE_URL` | `CHATWOOT_URL` | optional: where to fetch the portal from |
+| `HELP_CENTER_URL` | `CHATWOOT_URL` | optional: public origin of the help-center link |
+| `INCLUDE_LINKS` | `true` | tell the model to cite the article URL |
+| `FORCE_LINK_ON_ANSWER` | `true` | append the URL if the model forgot |
+| `LLM_BASE_URL` | `https://api.deepseek.com` | OpenAI-compatible endpoint |
+| `LLM_MODEL` | `deepseek-flash` | model name |
+| `LLM_API_KEY` | — | empty = no model, everything hands off |
+| `COMPANY_NAME` | `our service` | name used in the system prompt |
+| `MAX_HISTORY` | `10` | messages of history sent to the model |
+| `FAQ_FILE` | `./faq.md` | local markdown fallback |
+| `HOST` / `PORT` | `127.0.0.1` / `8099` | listen address |
+
+---
+
+## 6. Tests (offline)
+
+```bash
+.venv/bin/python selftest.py      # webhook filter, handoff, LLM failure
+.venv/bin/python test_portal.py   # portal fetch: pagination, HTML strip, cache
+.venv/bin/python test_links.py    # article URL injection and matching
+```
+
+No network: Chatwoot and the LLM are stubbed with `httpx.MockTransport`.
+
+---
+
+## 7. Lessons from the field (things that actually broke)
+
+These are the pitfalls that cost real time while building this — worth knowing
+before you debug:
+
+1. **Agent-bot payloads have no `sender.type` for contacts.** `Contact#webhook_data`
+   has no `type` key at all (only `User` has `type: 'user'`). Detect the customer
+   by `message_type == "incoming"` and absence of a non-contact type.
+2. **`GET …/conversations/{id}/messages` is user-scoped** — an agent-bot token
+   gets **401** there. Use the `messages[]` array inside the webhook payload
+   instead.
+3. **The account id comes from the payload** (`event["account"]["id"]`), not from
+   the env — a stale `CHATWOOT_ACCOUNT_ID` silently 404s.
+4. **Chatwoot's SSRF guard blocks private-network webhooks** (`SsrfFilter`
+   → `Net::OpenTimeout` or "Invalid webhook URL … `UnsafeUrlError`"). Either set
+   `SAFE_FETCH_ALLOW_PRIVATE_NETWORK=true` in Chatwoot or use a public hostname.
+5. **Chatwoot gives the webhook 5 seconds** (`WEBHOOK_TIMEOUT`). The handler runs
+   the LLM call inline today → a slow model can cause a timeout and the
+   conversation gets marked open. (Fix: return 200 first, do the work in a
+   background task — not implemented yet.)
+6. **`Accept: application/json`** is required on the portal endpoint — without it
+   Rails renders the HTML portal page.
+7. **Webhook signing:** Chatwoot signs `sha256=HMAC(secret, "{ts}.{body}")` with
+   the bot's `secret`. A missing signature must be **rejected** when a secret is
+   configured; an "accept if no header" fallback is a bypass.
+8. **`.env` whitespace:** `KEY= ` (space) is a non-empty string. It silently
+   breaks `A or B` fallbacks — `.strip()` all values.
+9. **`start.py` is what loads `.env`.** Running `bot.py` directly without it
+   leaves every variable empty.
+10. **Cache:** article edits are visible after `PORTAL_CACHE_TTL` (default 5 min)
+    or immediately with `0` / restart.
+
+---
+
+## 8. Files
+
+| File | Purpose |
+|---|---|
+| `bot.py` | the whole bot |
+| `start.py` | launcher; loads `.env`, runs uvicorn |
+| `requirements.txt` | fastapi, uvicorn, httpx |
+| `env.example` | configuration template |
+| `chatwoot-bot.service` | systemd unit |
+| `Caddyfile.snippet` | reverse-proxy example |
+| `faq.md` | local-knowledge fallback |
+| `selftest.py`, `test_portal.py`, `test_links.py` | offline tests |
+| `LICENSE` | MIT |
+
+## 9. Not implemented / known limits
+
+- per-inbox → portal mapping for several companies (see §4)
+- background processing of the webhook (5 s Chatwoot timeout, see §7.5)
+- sending article images as attachments (only a link is sent)
+- email inbox specifics (quoted-reply stripping, debounce)
