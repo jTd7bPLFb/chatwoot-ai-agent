@@ -1,0 +1,9 @@
+# Caddy reverse proxy for the bot (add to /etc/caddy/Caddyfile on the bot host).
+# The bot answers on 127.0.0.1:8099 -> public only the webhook path.
+# NOTE: Caddy 2.6.4+ strips underscore headers by default. The bot is fine with
+# that because it authenticates to Chatwoot with `Authorization: Bearer`,
+# never with `api_access_token`.
+
+bot.example.com {
+	reverse_proxy 127.0.0.1:8099
+}
