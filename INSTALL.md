@@ -184,6 +184,35 @@ their own `/etc/hosts`. The symptom is `getaddrinfo(3): Name does not resolve` i
 `docker compose logs sidekiq`, and Chatwoot marks the conversation open with
 "error with the agent bot".
 
+#### `3000/tcp` is not a published port
+
+`docker compose ps` prints two different things:
+
+```
+ports
+3000/tcp                   <- EXPOSED only: reachable inside the docker network, NOT from the host
+0.0.0.0:3000->3000/tcp     <- PUBLISHED: reachable from the host on 127.0.0.1:3000
+```
+
+The Chatwoot compose file typically publishes 80/443 (Caddy) and leaves 3000
+unpublished. In that case `http://127.0.0.1:3000` can only fail — from the host
+AND from the container — and the only correct value is the public URL of the
+Chatwoot instance.
+
+#### Chatwoot rejects local addresses either way (SSRF guard)
+
+Even with the port published, a host/loopback URL may be refused: Chatwoot's
+outgoing webhook fetches go through `SsrfFilter`, which blocks private targets
+(127.x, 10.x, 192.168.x, hostnames resolving to them) unless the Chatwoot env
+has `SAFE_FETCH_ALLOW_PRIVATE_NETWORK=true`. The failure appears in
+`docker compose logs sidekiq` as `Invalid webhook URL … : UnsafeUrlError` (or as
+`Net::OpenTimeout` when the address simply does not resolve/connect).
+
+The reliable setup is therefore: give both sides **public hostnames**.
+
+- Chatwoot's public URL for the bot: `CHATWOOT_URL=https://chatwoot.example.com`
+- the bot's public URL for Chatwoot: webhook `https://bot.example.com/webhook`
+
 ### 2.7 Register the bot in Chatwoot
 
 Dashboard → **Settings → Bots → Add Bot**:
@@ -328,6 +357,14 @@ before you debug:
    leaves every variable empty.
 10. **Cache:** article edits are visible after `PORTAL_CACHE_TTL` (default 5 min)
     or immediately with `0` / restart.
+11. **`3000/tcp` in `docker compose ps` is not a published port.** It means
+    *exposed* (docker network only). A published one reads `0.0.0.0:3000->3000/tcp`.
+    With only 80/443 published, `http://127.0.0.1:3000` cannot work from any side —
+    use the public Chatwoot URL for `CHATWOOT_URL`.
+12. **Chatwoot refuses local/private targets for outgoing webhooks** even when
+    reachable: `SsrfFilter` blocks 127.x / 10.x / 192.168.x unless
+    `SAFE_FETCH_ALLOW_PRIVATE_NETWORK=true`. Public hostnames for both sides is the
+    reliable setup.
 
 ---
 
