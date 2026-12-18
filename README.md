@@ -100,9 +100,17 @@ Offline, no network — Chatwoot and the LLM are stubbed with `httpx.MockTranspo
 The full list, with symptoms and causes, is in
 **[INSTALL.md §7](INSTALL.md#7-lessons-from-the-field-things-that-actually-broke)**.
 
+## Several companies
+
+One bot process per company — same code, different `.env` (`PORTAL_SLUG`,
+`AGENT_BOT_TOKEN`, `PORT`, `LLM_API_KEY`), each attached to its own company's
+inboxes. Isolation is structural: each bot reads only its own portal.
+See [INSTALL.md §4](INSTALL.md#4-running-two-bots-one-per-company).
+
 ## Not implemented
 
-- per-inbox → portal mapping for several companies in one Chatwoot account
+- per-inbox → portal mapping inside one process (the one-bot-per-company setup
+  above is the supported answer)
 - background processing of the webhook (the LLM call runs inline today)
 - sending article images as attachments (only a link is sent)
 - email-inbox specifics (quoted-reply stripping, debounce)

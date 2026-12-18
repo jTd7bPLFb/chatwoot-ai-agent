@@ -281,21 +281,90 @@ message) or restart the bot after editing.
 
 ---
 
-## 4. Multiple companies / portals
+## 4. Running two bots (one per company)
 
-The bot is tied to one portal by `PORTAL_SLUG` today. If you run several
-companies under one Chatwoot account (one portal each), the planned change is a
-per-inbox map:
+If you serve several companies from one Chatwoot account (one Help Center portal
+per company), the clean way is **one bot process per company** — not a mapping.
+Each process has its own `.env` with its own portal, its own Chatwoot bot token,
+possibly its own LLM key, and is attached only to that company's inboxes.
+Isolation is structural: company A's bot cannot read company B's portal, because
+they are different processes with different `PORTAL_SLUG`.
+
+### Layout
 
 ```
-INBOX_CONFIG={"1":{"portal":"company-a","company":"Company A"},
-              "5":{"portal":"company-b","company":"Company B"}}
+/opt/chatwoot-bot-tours/
+    bot.py  start.py  requirements.txt  .venv/
+    .env    ->  CHATWOOT_URL=...      PORTAL_SLUG=tours      PORT=8101
+                AGENT_BOT_TOKEN=<token A>  AGENT_BOT_ID=<bot A>
+                LLM_API_KEY=<key A>        COMPANY_NAME="Tours"
+
+/opt/chatwoot-bot-rental/
+    bot.py  start.py  requirements.txt  .venv/
+    .env    ->  CHATWOOT_URL=...      PORTAL_SLUG=car-rental PORT=8102
+                AGENT_BOT_TOKEN=<token B>  AGENT_BOT_ID=<bot B>
+                LLM_API_KEY=<key B>        COMPANY_NAME="Rent a Car"
 ```
 
-keyed by the inbox id in the webhook payload (`event["inbox"]["id"]`). Five
-places need the portal threaded through (`_llm`, `_knowledge`,
-`_fetch_portal_text`, `_article_url`, `_ensure_link`) — this is **not implemented
-yet**.
+The code is the same in both — only `.env` differs. A second `.venv` can be
+the same directory symlinked, or a fresh `python3 -m venv .venv`.
+
+### Steps
+
+1. Copy the tree to the second directory, create its `.env`:
+   **different `PORT`** if both run on the same host (8101 / 8102), the other
+   company's `PORTAL_SLUG`, `COMPANY_NAME`, LLM key.
+2. In Chatwoot **Settings → Bots → Add Bot** a *second* bot with its own
+   webhook URL, e.g. `https://bot-rental.example.com/webhook` (or another path
+   on the same hostname). Copy **its** access token and id into the second
+   `.env` — never reuse the first bot's token.
+3. Attach bot A to the tours inboxes, bot B to the rental inboxes:
+   **Inbox → Bot configuration → select the bot**.
+4. Second systemd unit:
+
+   ```ini
+   [Unit]
+   Description=Chatwoot AgentBot (Rent a Car)
+   After=network-online.target
+   Wants=network-online.target
+
+   [Service]
+   Type=simple
+   WorkingDirectory=/opt/chatwoot-bot-rental
+   ExecStart=/opt/chatwoot-bot-rental/.venv/bin/python /opt/chatwoot-bot-rental/start.py
+   Restart=always
+   RestartSec=5
+   NoNewPrivileges=true
+   ProtectSystem=full
+   ProtectHome=read-only
+   PrivateTmp=true
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+   (same as `chatwoot-bot.service`, only `WorkingDirectory` and `ExecStart`
+   change — and again, no `EnvironmentFile=`; `start.py` loads its own `.env`.)
+
+5. Each instance needs its own public reach. On one host with one reverse proxy,
+   either a second hostname or a path:
+
+   ```
+   bot-rental.example.com { reverse_proxy 127.0.0.1:8102 }
+   ```
+
+### Why this rather than a per-inbox map
+
+A map inside one process (`INBOX_CONFIG`, keyed on `event["inbox"]["id"]`) was
+considered and **not implemented**. The two-process setup above is preferred:
+
+- separate Chatwoot bot tokens — each bot can only post as itself;
+- a wrong-portal answer is impossible by construction (no shared prompt);
+- the two companies can be deployed, restarted, upgraded or disabled
+  independently, and one crashing does not take the other's bot down;
+- no code change: same `bot.py`, only `.env` differs.
+
+The cost is two processes to keep alive and two places to edit `.env`.
 
 ---
 
@@ -401,7 +470,7 @@ before you debug:
 
 ## 9. Not implemented / known limits
 
-- per-inbox → portal mapping for several companies (see §4)
+- per-inbox → portal mapping inside one process (see §4 — running one bot per company is the supported way)
 - background processing of the webhook (5 s Chatwoot timeout, see §7.5)
 - sending article images as attachments (only a link is sent)
 - email inbox specifics (quoted-reply stripping, debounce)
