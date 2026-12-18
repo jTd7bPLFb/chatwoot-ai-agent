@@ -150,6 +150,40 @@ The webhook URL must be reachable from the **Chatwoot container/host**.
 > `SAFE_FETCH_ALLOW_PRIVATE_NETWORK=true` is set in Chatwoot. Use a public name
 > (e.g. a subdomain behind Cloudflare or Caddy) or set that flag.
 
+#### Addresses when Chatwoot runs in Docker and the bot does not
+
+This is the single most confusing part of the setup. There are two directions and
+`127.0.0.1` means a different machine in each:
+
+| Direction | Who calls whom | What `127.0.0.1` means |
+|---|---|---|
+| **bot → Chatwoot** (`CHATWOOT_URL`, portal fetch, posting replies) | bot process (host) → Chatwoot | the **host** |
+| **Chatwoot → bot** (webhook, `outgoing_url`) | Chatwoot (inside container) → bot | **the container itself** — never the bot |
+
+So:
+
+- `CHATWOOT_URL` / `PORTAL_BASE_URL` must be an address the host can open: the
+  published port (`http://<host>:3000`), or the public URL
+  (`https://chatwoot.example.com`). If `docker compose ps` shows no `3000->3000`
+  mapping, the port is not published and only the public/reverse-proxied URL works.
+- The **bot's** webhook URL must be something a container can resolve. Three ways,
+  in order of preference:
+  1. a public hostname (`https://bot.example.com/webhook`) — works everywhere;
+  2. `extra_hosts` on the `rails` and `sidekiq` services in `docker-compose.yaml`:
+     ```yaml
+     extra_hosts:
+       - "bot.internal:host-gateway"
+     ```
+     then `http://bot.internal:8099/webhook` (plus
+     `SAFE_FETCH_ALLOW_PRIVATE_NETWORK=true` in Chatwoot, see above);
+  3. `host.docker.internal` — only exists where Docker provides it (Docker
+     Desktop); on Docker Engine for Linux add the `extra_hosts` line anyway.
+
+An `/etc/hosts` entry on the host does **not** help direction 2: containers have
+their own `/etc/hosts`. The symptom is `getaddrinfo(3): Name does not resolve` in
+`docker compose logs sidekiq`, and Chatwoot marks the conversation open with
+"error with the agent bot".
+
 ### 2.7 Register the bot in Chatwoot
 
 Dashboard → **Settings → Bots → Add Bot**:
@@ -226,7 +260,7 @@ yet**.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CHATWOOT_URL` | `http://127.0.0.1:3000` | Chatwoot base URL |
+| `CHATWOOT_URL` | `http://127.0.0.1:3000` | Chatwoot base URL **as seen by the bot** — published port or public URL, not container-local |
 | `CHATWOOT_ACCOUNT_ID` | `1` | fallback only — the real id comes from the payload |
 | `AGENT_BOT_TOKEN` | — | the bot's access token (Bearer) |
 | `AGENT_BOT_ID` | `1` | bot id used as `sender_id` when posting |
@@ -237,7 +271,7 @@ yet**.
 | `PORTAL_LOCALE` | `en` | article locale |
 | `PORTAL_CACHE_TTL` | `300` | seconds; `0` = fetch per message |
 | `PORTAL_PER_PAGE` | `100` | max 100 (Chatwoot caps it) |
-| `PORTAL_BASE_URL` | `CHATWOOT_URL` | optional: where to fetch the portal from |
+| `PORTAL_BASE_URL` | `CHATWOOT_URL` | optional: where to fetch the portal from (must be reachable by the bot) |
 | `HELP_CENTER_URL` | `CHATWOOT_URL` | optional: public origin of the help-center link |
 | `INCLUDE_LINKS` | `true` | tell the model to cite the article URL |
 | `FORCE_LINK_ON_ANSWER` | `true` | append the URL if the model forgot |
