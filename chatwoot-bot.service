@@ -1,0 +1,22 @@
+[Unit]
+Description=Chatwoot AgentBot (AI replies)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# path where the bot lives on the target host
+WorkingDirectory=/opt/chatwoot-bot
+# env file: CHATWOOT_URL, PORTAL_SLUG, AGENT_BOT_TOKEN, LLM_API_KEY, ...
+EnvironmentFile=/opt/chatwoot-bot/.env
+ExecStart=/opt/chatwoot-bot/.venv/bin/python /opt/chatwoot-bot/start.py
+Restart=always
+RestartSec=5
+# the bot only needs to write its own cache/logs; nothing else
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
